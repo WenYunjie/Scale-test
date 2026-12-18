@@ -70,7 +70,8 @@ const NEW_CMD = '49535343-8841-43f4-a8d4-ecbe34729bb3';
 const NEW_WEIGHT = '49535343-1e4d-4bd9-ba61-23c647249616';
 const OLD_SVC = '00001820-0000-1000-8000-00805f9b34fb';
 const OLD_CHAR = '00002a80-0000-1000-8000-00805f9b34fb';
-const EXTRA_SVCS = [0x180a, 0x180f, 0x181d, 0xffe0, 0xfff0];
+const EXTRA_SVCS = ['0000180a-0000-1000-8000-00805f9b34fb', '0000180f-0000-1000-8000-00805f9b34fb', '0000181d-0000-1000-8000-00805f9b34fb', '0000ffe0-0000-1000-8000-00805f9b34fb', '0000fff0-0000-1000-8000-00805f9b34fb'];
+const errText = e => (e && (e.message || e.name)) || String(e);
 
 let device = null, cmdChar = null, newStyle = false, beat = null, buf = new Uint8Array(0), gotWeight = false, noWeightTimer = null;
 const lines = [];
@@ -144,7 +145,7 @@ async function connect() {
   gotWeight = false; buf = new Uint8Array(0); $('#w').textContent = '–';
   try {
     device = await navigator.bluetooth.requestDevice({acceptAllDevices: true, optionalServices: [NEW_SVC, OLD_SVC, ...EXTRA_SVCS]});
-  } catch (e) { if (e.name !== 'NotFoundError') status('Couldn’t open the scale list: ' + e.message, 'warn'); return; }
+  } catch (e) { log('Picker error: ' + errText(e)); if (e?.name !== 'NotFoundError') status('Couldn’t open the scale list: ' + errText(e), 'warn'); return; }
   log('Picked device: "' + (device.name || '(no name)') + '"');
   device.addEventListener('gattserverdisconnected', onDisconnected);
   status('Connecting to ' + (device.name || 'scale') + '…');
@@ -199,8 +200,8 @@ async function connect() {
       $('#logbox').open = true;
     }, 10000);
   } catch (e) {
-    log('Error: ' + e.message);
-    status('Couldn’t connect: ' + e.message + '. Make sure Vish is closed and the scale is on, then try again.', 'warn');
+    log('Error: ' + errText(e));
+    status('Couldn’t connect: ' + errText(e) + '. Make sure Vish is closed and the scale is on, then try again.', 'warn');
   }
 }
 function onDisconnected() {
