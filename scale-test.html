@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Scale test</title>
+<style>
+:root{--bg:#faf7f4;--card:#fff;--ink:#2a2421;--muted:#7d726b;--line:#ebe3dc;--accent:#9c4f3c;--soft:#f4e7e2;--ok:#1f7a4d;--okbg:#e3f3ea;--warn:#8a5a00;--warnbg:#fbf0d9}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,system-ui,sans-serif;padding:calc(env(safe-area-inset-top) + 20px) 16px calc(env(safe-area-inset-bottom) + 24px)}
+main{max-width:560px;margin:0 auto}
+h1{font-size:26px;margin:0 0 4px}
+p{margin:0}
+.muted{color:var(--muted)}
+.stack>*+*{margin-top:14px}
+.btn{display:flex;align-items:center;justify-content:center;width:100%;min-height:56px;border:0;border-radius:14px;background:var(--accent);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+.btn.secondary{background:var(--soft);color:var(--accent)}
+.btn[disabled]{opacity:.5}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.row{display:flex;gap:10px}.row>*{flex:1}
+.weight{background:var(--card);border:1px solid var(--line);border-radius:18px;text-align:center;padding:28px 12px}
+.weight b{display:block;font-size:72px;line-height:1;font-variant-numeric:tabular-nums;letter-spacing:-1px}
+.weight span{color:var(--muted);font-size:15px}
+.status{border-radius:14px;padding:14px 16px;font-size:16px;background:var(--soft)}
+.status.ok{background:var(--okbg);color:var(--ok)}
+.status.warn{background:var(--warnbg);color:var(--warn)}
+ol{margin:0;padding-left:22px}ol li+li{margin-top:6px}
+details{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+summary{cursor:pointer;font-weight:600}
+pre{white-space:pre-wrap;word-break:break-all;font-size:12px;max-height:320px;overflow:auto;margin:10px 0 0}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<main class="stack">
+  <div><h1>Scale test</h1><p class="muted">Checks whether your Acaia scale can send its weight to the Formula Book app.</p></div>
+
+  <div id="nobt" class="status warn" hidden>
+    <b>This browser can’t use Bluetooth.</b> On iPad, Safari doesn’t allow it.<br>
+    1. Install the free <a href="https://apps.apple.com/app/id1492822055">Bluefy</a> app.<br>
+    2. Open this same link in Bluefy.
+  </div>
+
+  <div id="steps" class="card">
+    <ol>
+      <li><b>Close the Vish app</b> completely (swipe it away), so it doesn’t grab the scale.</li>
+      <li>Turn the scale on.</li>
+      <li>Tap <b>Connect scale</b> and pick the one that looks like your scale (ACAIA, PEARL, or similar).</li>
+      <li>Put something on the scale and see if the number changes.</li>
+    </ol>
+  </div>
+
+  <button class="btn" id="connect">Connect scale</button>
+  <div id="status" class="status" hidden></div>
+
+  <div class="weight"><b id="w">–</b><span id="wlabel">grams</span></div>
+  <div class="row"><button class="btn secondary" id="tare" disabled>Tare (zero)</button><button class="btn secondary" id="disc" disabled>Disconnect</button></div>
+
+  <details id="logbox"><summary>Technical details (for Nicole)</summary>
+    <div class="row" style="margin-top:10px"><button class="btn secondary" id="copy" style="min-height:44px">Copy details</button></div>
+    <pre id="log"></pre>
+  </details>
+</main>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const NEW_SVC = '49535343-fe7d-4ae5-8fa9-9fafd205e455';
+const NEW_CMD = '49535343-8841-43f4-a8d4-ecbe34729bb3';
+const NEW_WEIGHT = '49535343-1e4d-4bd9-ba61-23c647249616';
+const OLD_SVC = '00001820-0000-1000-8000-00805f9b34fb';
+const OLD_CHAR = '00002a80-0000-1000-8000-00805f9b34fb';
+const EXTRA_SVCS = [0x180a, 0x180f, 0x181d, 0xffe0, 0xfff0];
+
+let device = null, cmdChar = null, newStyle = false, beat = null, buf = new Uint8Array(0), gotWeight = false, noWeightTimer = null;
+const lines = [];
+const hex = a => Array.from(a, b => b.toString(16).padStart(2, '0')).join(' ');
+function log(s) { const t = new Date().toLocaleTimeString(); lines.push(`[${t}] ${s}`); if (lines.length > 400) lines.shift(); $('#log').textContent = lines.join('\n'); }
+function status(msg, kind = '') { const el = $('#status'); el.hidden = false; el.className = 'status ' + kind; el.innerHTML = msg; }
+
+/* ---- Acaia protocol (after the open-source pyacaia library) ---- */
+function encode(type, payload) {
+  const out = new Uint8Array(5 + payload.length);
+  out[0] = 0xef; out[1] = 0xdd; out[2] = type;
+  let c1 = 0, c2 = 0;
+  payload.forEach((v, i) => { out[3 + i] = v & 0xff; if (i % 2 === 0) c1 += v & 0xff; else c2 += v & 0xff; });
+  out[payload.length + 3] = c1 & 0xff; out[payload.length + 4] = c2 & 0xff;
+  return out;
+}
+const encodeId = () => encode(11, newStyle ? [0x30,0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,0x39,0x30,0x31,0x32,0x33,0x34] : new Array(15).fill(0x2d));
+const encodeNotify = () => { const p = [0, 1, 1, 2, 2, 5, 3, 4]; return encode(12, [p.length + 1, ...p]); };
+const encodeHeartbeat = () => encode(0, [2, 0]);
+const encodeTare = () => encode(4, [0]);
+
+function decodeWeight(p) {
+  if (!p || p.length < 6) return null;
+  let v = ((p[1] & 0xff) << 8) + (p[0] & 0xff);
+  const unit = p[4] & 0xff;
+  if (unit < 1 || unit > 4) return null;
+  v /= Math.pow(10, unit);
+  if ((p[5] & 0x02) === 0x02) v = -v;
+  return v;
+}
+function onBytes(chunk) {
+  const merged = new Uint8Array(buf.length + chunk.length); merged.set(buf); merged.set(chunk, buf.length); buf = merged;
+  while (true) {
+    let start = -1;
+    for (let i = 0; i < buf.length - 1; i++) if (buf[i] === 0xef && buf[i + 1] === 0xdd) { start = i; break; }
+    if (start < 0) { if (buf.length > 64) buf = new Uint8Array(0); return; }
+    if (buf.length - start < 6) return;
+    const end = start + buf[start + 3] + 5;
+    if (end > buf.length) return;
+    const cmd = buf[start + 2];
+    if (cmd === 12) {
+      const type = buf[start + 4], p = buf.slice(start + 5, end);
+      let w = null;
+      if (type === 5) w = decodeWeight(p);
+      else if (type === 11 && p[2] === 5) w = decodeWeight(p.slice(3));
+      else if (type === 8 && p[1] === 5) w = decodeWeight(p.slice(2));
+      if (w !== null) showWeight(w);
+    }
+    buf = buf.slice(end);
+  }
+}
+function showWeight(w) {
+  $('#w').textContent = w.toFixed(1);
+  if (!gotWeight) {
+    gotWeight = true; clearTimeout(noWeightTimer);
+    log('First weight decoded: ' + w + ' g');
+    status('<b>✅ It works!</b> Your scale is sending its weight. Put something on it to see the number change, then tell Nicole.', 'ok');
+  }
+}
+
+/* ---- Bluetooth ---- */
+async function write(data) {
+  if (!cmdChar) return;
+  try {
+    if (cmdChar.writeValueWithoutResponse && cmdChar.properties.writeWithoutResponse) await cmdChar.writeValueWithoutResponse(data);
+    else await cmdChar.writeValue(data);
+  } catch (e) { log('Write failed: ' + e.message); }
+}
+async function connect() {
+  if (!navigator.bluetooth) { $('#nobt').hidden = false; return; }
+  gotWeight = false; buf = new Uint8Array(0); $('#w').textContent = '–';
+  try {
+    device = await navigator.bluetooth.requestDevice({acceptAllDevices: true, optionalServices: [NEW_SVC, OLD_SVC, ...EXTRA_SVCS]});
+  } catch (e) { if (e.name !== 'NotFoundError') status('Couldn’t open the scale list: ' + e.message, 'warn'); return; }
+  log('Picked device: "' + (device.name || '(no name)') + '"');
+  device.addEventListener('gattserverdisconnected', onDisconnected);
+  status('Connecting to ' + (device.name || 'scale') + '…');
+  try {
+    const server = await device.gatt.connect();
+    log('Connected');
+    const services = await server.getPrimaryServices();
+    const found = {};
+    for (const s of services) {
+      log('Service ' + s.uuid);
+      let chars = [];
+      try { chars = await s.getCharacteristics(); } catch (e) { log('  (could not list characteristics: ' + e.message + ')'); }
+      for (const c of chars) {
+        const pr = Object.entries(c.properties).filter(([, v]) => v === true).map(([k]) => k).join(',');
+        log('  Char ' + c.uuid + ' [' + pr + ']');
+        found[c.uuid] = c;
+      }
+    }
+    let weightChar;
+    if (found[NEW_CMD] && found[NEW_WEIGHT]) { newStyle = true; cmdChar = found[NEW_CMD]; weightChar = found[NEW_WEIGHT]; log('Looks like a newer Acaia layout'); }
+    else if (found[OLD_CHAR]) { newStyle = false; cmdChar = weightChar = found[OLD_CHAR]; log('Looks like an older Acaia layout'); }
+
+    if (!cmdChar) {
+      // Unknown layout: listen to everything so Nicole can see what the scale sends.
+      log('No known Acaia layout found. Listening to all notify characteristics.');
+      for (const c of Object.values(found)) if (c.properties.notify || c.properties.indicate) {
+        try { await c.startNotifications(); c.addEventListener('characteristicvaluechanged', e => log('RX ' + c.uuid.slice(0, 8) + ': ' + hex(new Uint8Array(e.target.value.buffer)))); }
+        catch (e) { log('  notify failed on ' + c.uuid + ': ' + e.message); }
+      }
+      status('<b>⚠️ Connected, but this scale doesn’t look like a standard Acaia.</b> Open “Technical details”, tap Copy details, and send it to Nicole.', 'warn');
+      $('#logbox').open = true; $('#disc').disabled = false;
+      return;
+    }
+
+    await weightChar.startNotifications();
+    weightChar.addEventListener('characteristicvaluechanged', e => {
+      const bytes = new Uint8Array(e.target.value.buffer.slice(e.target.value.byteOffset, e.target.value.byteOffset + e.target.value.byteLength));
+      if (!gotWeight) log('RX ' + hex(bytes));
+      onBytes(bytes);
+    });
+    await write(encodeId());
+    await write(encodeNotify());
+    log('Sent hello + weight request');
+    clearInterval(beat);
+    beat = setInterval(async () => { if (newStyle) await write(encodeId()); await write(encodeHeartbeat()); }, newStyle ? 1000 : 3000);
+    $('#tare').disabled = $('#disc').disabled = false;
+    status('Connected. Waiting for weight…');
+    clearTimeout(noWeightTimer);
+    noWeightTimer = setTimeout(() => {
+      if (gotWeight) return;
+      status('<b>⚠️ Connected, but no weight is coming through.</b> This may be the Vish firmware. Open “Technical details”, tap Copy details, and send it to Nicole.', 'warn');
+      $('#logbox').open = true;
+    }, 10000);
+  } catch (e) {
+    log('Error: ' + e.message);
+    status('Couldn’t connect: ' + e.message + '. Make sure Vish is closed and the scale is on, then try again.', 'warn');
+  }
+}
+function onDisconnected() {
+  clearInterval(beat); clearTimeout(noWeightTimer); cmdChar = null;
+  $('#tare').disabled = $('#disc').disabled = true;
+  log('Disconnected');
+  if (gotWeight) status('Scale disconnected. Tap Connect scale to reconnect.');
+}
+
+$('#connect').onclick = connect;
+$('#tare').onclick = () => write(encodeTare());
+$('#disc').onclick = () => { if (device?.gatt?.connected) device.gatt.disconnect(); };
+$('#copy').onclick = async () => {
+  const text = `Scale test ${new Date().toISOString()}\nBrowser: ${navigator.userAgent}\n\n` + lines.join('\n');
+  try { await navigator.clipboard.writeText(text); $('#copy').textContent = 'Copied ✓'; }
+  catch { const r = document.createRange(); r.selectNodeContents($('#log')); const s = getSelection(); s.removeAllRanges(); s.addRange(r); $('#copy').textContent = 'Selected, now tap Copy'; }
+};
+if (!navigator.bluetooth) $('#nobt').hidden = false;
+log('Browser: ' + navigator.userAgent);
+}
+</script>
+</body>
+</html>
